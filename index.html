@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>Remote Shutter</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background: #000;
+      color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      touch-action: manipulation;
+    }
+
+    .viewer {
+      position: relative;
+      width: 100%;
+      height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #000;
+    }
+
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000;
+    }
+
+    .flash {
+      position: fixed;
+      inset: 0;
+      background: #fff;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 140ms ease-out;
+      z-index: 10;
+    }
+
+    .flash.active {
+      opacity: 0.7;
+      transition: none;
+    }
+
+    .top-bar {
+      position: fixed;
+      top: calc(12px + env(safe-area-inset-top));
+      left: 0;
+      right: 0;
+      display: flex;
+      justify-content: center;
+      pointer-events: none;
+      z-index: 20;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: rgba(20, 20, 20, 0.72);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      font-size: 14px;
+      font-weight: 500;
+      letter-spacing: 0.02em;
+      pointer-events: auto;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    .status-pill.error {
+      background: rgba(185, 28, 28, 0.88);
+      cursor: pointer;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #9ca3af;
+      flex-shrink: 0;
+    }
+
+    .dot.ready {
+      background: #22c55e;
+    }
+
+    .dot.uploading {
+      background: #38bdf8;
+      animation: pulse 0.9s infinite ease-in-out;
+    }
+
+    .dot.error {
+      background: #fef2f2;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.8); }
+    }
+
+    .controls {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      padding: 20px 28px calc(24px + env(safe-area-inset-bottom));
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      background: linear-gradient(to top, rgba(0, 0, 0, 0.72), transparent);
+      z-index: 20;
+    }
+
+    .thumb-wrap {
+      justify-self: start;
+      width: 48px;
+      height: 48px;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1.5px solid rgba(255, 255, 255, 0.35);
+      background: rgba(255, 255, 255, 0.08);
+      opacity: 0;
+      transition: opacity 180ms ease;
+    }
+
+    .thumb-wrap.visible {
+      opacity: 1;
+    }
+
+    .thumb-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .shutter {
+      width: 74px;
+      height: 74px;
+      border-radius: 50%;
+      border: 4px solid #fff;
+      background: transparent;
+      padding: 4px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 80ms ease, opacity 120ms ease;
+    }
+
+    .shutter::after {
+      content: "";
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      background: #fff;
+      transition: transform 80ms ease;
+    }
+
+    .shutter:active {
+      transform: scale(0.93);
+    }
+
+    .shutter:active::after {
+      transform: scale(0.9);
+    }
+
+    .shutter:disabled {
+      opacity: 0.35;
+      cursor: default;
+    }
+
+    .flip-btn {
+      justify-self: end;
+      width: 48px;
+      height: 48px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(30, 30, 30, 0.65);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .flip-btn:active {
+      transform: scale(0.92);
+    }
+
+    .fallback {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: #111;
+      padding: 32px 24px;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 20px;
+      z-index: 15;
+    }
+
+    .fallback.visible {
+      display: flex;
+    }
+
+    .fallback p {
+      color: #d1d5db;
+      font-size: 15px;
+      line-height: 1.6;
+      max-width: 320px;
+    }
+
+    .fallback-btn {
+      padding: 14px 28px;
+      border-radius: 999px;
+      border: none;
+      background: #fff;
+      color: #111;
+      font-size: 16px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .fallback-btn:active {
+      opacity: 0.85;
+    }
+
+    #fileInput {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="viewer">
+    <video id="preview" autoplay playsinline muted></video>
+  </div>
+
+  <div class="flash" id="flash"></div>
+
+  <div class="top-bar">
+    <button type="button" class="status-pill" id="statusPill">
+      <span class="dot" id="statusDot"></span>
+      <span id="statusText">カメラ起動中...</span>
+    </button>
+  </div>
+
+  <div class="controls" id="controls">
+    <div class="thumb-wrap" id="thumbWrap">
+      <img id="thumbImg" alt="">
+    </div>
+
+    <button type="button" class="shutter" id="shutterBtn" aria-label="撮影" disabled></button>
+
+    <button type="button" class="flip-btn" id="flipBtn" aria-label="カメラ切替">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+        <path d="M3 3v5h5"/>
+        <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+        <path d="M16 16h5v5"/>
+      </svg>
+    </button>
+  </div>
+
+  <div class="fallback" id="fallback">
+    <p id="fallbackMsg">ブラウザカメラを起動できませんでした。下のボタンから撮影して送信できます。</p>
+    <button type="button" class="fallback-btn" id="fallbackBtn">カメラで撮影</button>
+    <input type="file" id="fileInput" accept="image/*" capture="environment">
+  </div>
+
+  <script>
+    (() => {
+      const MAX_CONCURRENT = 2;
+      const MAX_RETRIES = 3;
+      const JPEG_QUALITY = 0.92;
+
+      const token = new URLSearchParams(location.search).get("t") || "";
+
+      const video = document.getElementById("preview");
+      const flashEl = document.getElementById("flash");
+      const statusPill = document.getElementById("statusPill");
+      const statusDot = document.getElementById("statusDot");
+      const statusText = document.getElementById("statusText");
+      const shutterBtn = document.getElementById("shutterBtn");
+      const flipBtn = document.getElementById("flipBtn");
+      const controlsEl = document.getElementById("controls");
+      const thumbWrap = document.getElementById("thumbWrap");
+      const thumbImg = document.getElementById("thumbImg");
+      const fallbackEl = document.getElementById("fallback");
+      const fallbackMsg = document.getElementById("fallbackMsg");
+      const fallbackBtn = document.getElementById("fallbackBtn");
+      const fileInput = document.getElementById("fileInput");
+
+      let currentStream = null;
+      let facingMode = "environment";
+      let cameraReady = false;
+      let fallbackMode = false;
+      let lastThumbUrl = null;
+
+      let encodingCount = 0;
+      let activeUploads = 0;
+      let retryingCount = 0;
+      let sentCount = 0;
+      const uploadQueue = [];
+      const failedQueue = [];
+
+      function updateStatus() {
+        const pending = encodingCount + uploadQueue.length + activeUploads + retryingCount;
+        statusPill.classList.remove("error");
+        statusDot.className = "dot";
+
+        if (failedQueue.length > 0 && pending === 0) {
+          statusPill.classList.add("error");
+          statusDot.classList.add("error");
+          statusText.textContent = `失敗 ${failedQueue.length}（タップで再送）`;
+          return;
+        }
+
+        if (pending > 0) {
+          statusDot.classList.add("uploading");
+          const parts = [`送信中 ${pending}`];
+          if (sentCount > 0) parts.push(`済 ${sentCount}`);
+          if (failedQueue.length > 0) parts.push(`失敗 ${failedQueue.length}`);
+          statusText.textContent = parts.join(" / ");
+          return;
+        }
+
+        if (sentCount > 0) {
+          statusDot.classList.add("ready");
+          statusText.textContent = `送信済 ${sentCount}`;
+          return;
+        }
+
+        if (cameraReady) {
+          statusDot.classList.add("ready");
+          statusText.textContent = "撮影可能";
+        } else if (fallbackMode) {
+          statusDot.classList.add("ready");
+          statusText.textContent = "標準カメラモード";
+        } else {
+          statusText.textContent = "カメラ起動中...";
+        }
+      }
+
+      function showThumbnail(blob) {
+        if (lastThumbUrl) {
+          URL.revokeObjectURL(lastThumbUrl);
+        }
+        lastThumbUrl = URL.createObjectURL(blob);
+        thumbImg.src = lastThumbUrl;
+        thumbWrap.classList.add("visible");
+      }
+
+      function triggerFlash() {
+        flashEl.classList.add("active");
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            flashEl.classList.remove("active");
+          });
+        });
+      }
+
+      function enqueueBlob(blob) {
+        if (!blob || blob.size === 0) return;
+        showThumbnail(blob);
+        uploadQueue.push({
+          blob,
+          type: blob.type || "image/jpeg",
+          retries: 0,
+        });
+        updateStatus();
+        pumpQueue();
+      }
+
+      async function uploadItem(item) {
+        const headers = { "Content-Type": item.type };
+        if (token) headers["X-Token"] = token;
+
+        const res = await fetch("/upload", {
+          method: "POST",
+          headers,
+          body: item.blob,
+        });
+
+        if (!res.ok) {
+          const err = new Error(`HTTP ${res.status}`);
+          err.status = res.status;
+          throw err;
+        }
+      }
+
+      function pumpQueue() {
+        while (activeUploads < MAX_CONCURRENT && uploadQueue.length > 0) {
+          const item = uploadQueue.shift();
+          activeUploads++;
+          updateStatus();
+
+          uploadItem(item)
+            .then(() => {
+              sentCount++;
+            })
+            .catch((err) => {
+              if (err.status !== 401 && item.retries < MAX_RETRIES) {
+                item.retries++;
+                retryingCount++;
+                const delay = 1000 * Math.pow(2, item.retries - 1);
+                setTimeout(() => {
+                  retryingCount--;
+                  uploadQueue.push(item);
+                  updateStatus();
+                  pumpQueue();
+                }, delay);
+              } else {
+                failedQueue.push(item);
+              }
+            })
+            .finally(() => {
+              activeUploads--;
+              updateStatus();
+              pumpQueue();
+            });
+        }
+      }
+
+      function capturePhoto() {
+        if (!cameraReady || video.readyState < 2 || video.videoWidth === 0) {
+          return;
+        }
+
+        triggerFlash();
+
+        // Capture frame into a fresh canvas so rapid consecutive shots never overwrite each other.
+        const canvas = document.createElement("canvas");
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+        encodingCount++;
+        updateStatus();
+
+        canvas.toBlob(
+          (blob) => {
+            // Release backing store immediately to prevent mobile Safari memory pressure.
+            canvas.width = 0;
+            canvas.height = 0;
+            encodingCount--;
+            if (blob) {
+              enqueueBlob(blob);
+            } else {
+              updateStatus();
+            }
+          },
+          "image/jpeg",
+          JPEG_QUALITY
+        );
+      }
+
+      function showFallback(message) {
+        cameraReady = false;
+        fallbackMode = true;
+        shutterBtn.disabled = true;
+        controlsEl.style.display = "none";
+        fallbackMsg.textContent = message;
+        fallbackEl.classList.add("visible");
+        updateStatus();
+      }
+
+      async function startCamera(mode) {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          showFallback("この接続ではブラウザカメラが利用できません（HTTPSが必要です）。下のボタンから撮影できます。");
+          return;
+        }
+
+        cameraReady = false;
+        shutterBtn.disabled = true;
+        updateStatus();
+
+        if (currentStream) {
+          currentStream.getTracks().forEach((track) => track.stop());
+          currentStream = null;
+        }
+
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: {
+              facingMode: { ideal: mode },
+              width: { ideal: 3840 },
+              height: { ideal: 2160 },
+            },
+          });
+          currentStream = stream;
+          video.srcObject = stream;
+          await video.play();
+          cameraReady = true;
+          fallbackMode = false;
+          shutterBtn.disabled = false;
+          fallbackEl.classList.remove("visible");
+          controlsEl.style.display = "grid";
+          updateStatus();
+        } catch (err) {
+          showFallback("カメラへのアクセスに失敗しました。権限を確認するか、下のボタンから撮影してください。");
+        }
+      }
+
+      shutterBtn.addEventListener("click", capturePhoto);
+
+      flipBtn.addEventListener("click", () => {
+        facingMode = facingMode === "environment" ? "user" : "environment";
+        startCamera(facingMode);
+      });
+
+      statusPill.addEventListener("click", () => {
+        if (failedQueue.length === 0) return;
+        while (failedQueue.length > 0) {
+          const item = failedQueue.shift();
+          item.retries = 0;
+          uploadQueue.push(item);
+        }
+        updateStatus();
+        pumpQueue();
+      });
+
+      fallbackBtn.addEventListener("click", () => {
+        fileInput.click();
+      });
+
+      fileInput.addEventListener("change", () => {
+        const files = Array.from(fileInput.files || []);
+        fileInput.value = "";
+        for (const file of files) {
+          enqueueBlob(file);
+        }
+      });
+
+      window.addEventListener("keydown", (e) => {
+        if (e.code === "Space" || e.code === "Enter") {
+          if (cameraReady && !e.repeat) {
+            e.preventDefault();
+            capturePhoto();
+          }
+        }
+      });
+
+      let wakeLock = null;
+
+      async function requestWakeLock() {
+        if (!("wakeLock" in navigator) || document.visibilityState !== "visible") return;
+        try {
+          wakeLock = await navigator.wakeLock.request("screen");
+          wakeLock.addEventListener("release", () => {
+            wakeLock = null;
+          });
+        } catch {
+          // Ignore if unsupported or denied by power-saving mode.
+        }
+      }
+
+      function connectRemoteShutter() {
+        if (!("EventSource" in window)) return;
+        const eventsUrl = token ? `/events?t=${encodeURIComponent(token)}` : "/events";
+        const source = new EventSource(eventsUrl);
+        source.addEventListener("shutter", () => {
+          capturePhoto();
+        });
+      }
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+          requestWakeLock();
+        }
+      });
+
+      window.addEventListener("beforeunload", (e) => {
+        if (encodingCount > 0 || uploadQueue.length > 0 || activeUploads > 0 || retryingCount > 0 || failedQueue.length > 0) {
+          e.preventDefault();
+          e.returnValue = "";
+        }
+      });
+
+      startCamera(facingMode);
+      connectRemoteShutter();
+      requestWakeLock();
+    })();
+  </script>
+</body>
+</html>
